@@ -7,6 +7,7 @@ import type { LlmStepConfig, LlmStepResult } from './types';
 const CODEX_BIN = process.env.CODEX_BIN ?? '/Users/dawidbubernak/.nvm/versions/node/v20.19.2/bin/codex';
 const CODEX_MODEL = process.env.CODEX_MODEL ?? 'gpt-6-luna';
 const CODEX_TIMEOUT_MS = 360_000;
+const CODEX_SEARCH_TIMEOUT_MS = 600_000;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 function withoutSchemaMeta(schema: Record<string, unknown>): Record<string, unknown> {
@@ -26,6 +27,7 @@ function parseJson(text: string, step: string): unknown {
 }
 
 export async function runCodexStep(config: LlmStepConfig, cwd: string): Promise<LlmStepResult> {
+    const timeoutMs = config.allowSearch ? CODEX_SEARCH_TIMEOUT_MS : CODEX_TIMEOUT_MS;
     const tempDir = mkdtempSync(join(tmpdir(), 'luxauracare-codex-step-'));
     const answerPath = join(tempDir, 'answer.txt');
     const prompt = `${config.systemPrompt}\n\nWykonujesz krok '${config.step}'. Zwróć wyłącznie wynik zadania, bez komentarza o narzędziach.\n\n${config.prompt}`;
@@ -62,7 +64,7 @@ export async function runCodexStep(config: LlmStepConfig, cwd: string): Promise<
             const timeout = setTimeout(() => {
                 timedOut = true;
                 child.kill('SIGTERM');
-            }, CODEX_TIMEOUT_MS);
+            }, timeoutMs);
             child.stderr.setEncoding('utf8');
             child.stderr.on('data', (chunk: string) => {
                 stderr = `${stderr}${chunk}`.slice(-MAX_OUTPUT_BYTES);
@@ -73,7 +75,7 @@ export async function runCodexStep(config: LlmStepConfig, cwd: string): Promise<
             });
             child.on('close', (code) => {
                 clearTimeout(timeout);
-                if (timedOut) reject(new Error(`Codex przekroczył limit ${CODEX_TIMEOUT_MS / 1000}s dla kroku '${config.step}'`));
+                if (timedOut) reject(new Error(`Codex przekroczył limit ${timeoutMs / 1000}s dla kroku '${config.step}'`));
                 else resolve({ code, stderr });
             });
             child.stdin.end(prompt);

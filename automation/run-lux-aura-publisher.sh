@@ -12,6 +12,7 @@ LOCK_DIR="/Users/dawidbubernak/Library/Caches/com.luxauracare.article-publisher.
 FAILURE_MARKER_PREFIX="/Users/dawidbubernak/Library/Caches/com.luxauracare.article-publisher.failure"
 ATTEMPT_MARKER_PREFIX="/Users/dawidbubernak/Library/Caches/com.luxauracare.article-publisher.attempt"
 ACTIVATION_DATE_FILE="$REPO_DIR/state/activation-date"
+PRIORITY_DATE_FILE="$REPO_DIR/state/priority-date"
 # Łańcuch tekstu: Codex → Claude Code → DeepSeek (płatny, ostatni zapas w trybie oszczędnym,
 # limit 0,05 USD na artykuł i 1 USD miesięcznie łącznie dla wszystkich publisherów).
 export DISABLE_CODEX=false
@@ -22,6 +23,29 @@ if [[ -f "$ACTIVATION_DATE_FILE" ]]; then
     export SLOT_NOT_BEFORE="$(<"$ACTIVATION_DATE_FILE")"
 else
     export SLOT_NOT_BEFORE="$(TZ=Europe/Warsaw date +%F)"
+fi
+BASE_SLOT_NOT_BEFORE="$SLOT_NOT_BEFORE"
+PRIORITY_ACTIVE=false
+TODAY_PRIORITY=false
+if [[ -f "$PRIORITY_DATE_FILE" ]]; then
+    PRIORITY_DATE="$(<"$PRIORITY_DATE_FILE")"
+    PRIORITY_WEEKDAY="$(TZ=UTC date -j -f '%Y-%m-%d' "$PRIORITY_DATE" '+%u' 2>/dev/null || true)"
+    PRIORITY_TODAY="$(TZ=Europe/Warsaw date +%F)"
+    if [[ "$PRIORITY_DATE" =~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' && "$PRIORITY_DATE" > "$SLOT_NOT_BEFORE" ]] && \
+        [[ "$PRIORITY_DATE" < "$PRIORITY_TODAY" || "$PRIORITY_DATE" == "$PRIORITY_TODAY" ]] && \
+        [[ "$PRIORITY_WEEKDAY" == 1 || "$PRIORITY_WEEKDAY" == 3 || "$PRIORITY_WEEKDAY" == 5 ]]; then
+        export SLOT_NOT_BEFORE="$PRIORITY_DATE"
+        PRIORITY_ACTIVE=true
+    fi
+fi
+if [[ "$PRIORITY_ACTIVE" != true ]]; then
+    TODAY_DATE="$(TZ=Europe/Warsaw date +%F)"
+    TODAY_WEEKDAY="$(TZ=Europe/Warsaw date +%u)"
+    if [[ "$TODAY_DATE" > "$BASE_SLOT_NOT_BEFORE" || "$TODAY_DATE" == "$BASE_SLOT_NOT_BEFORE" ]] && \
+        [[ "$TODAY_WEEKDAY" == 1 || "$TODAY_WEEKDAY" == 3 || "$TODAY_WEEKDAY" == 5 ]]; then
+        export SLOT_NOT_BEFORE="$TODAY_DATE"
+        TODAY_PRIORITY=true
+    fi
 fi
 
 notify_final_failure() {
@@ -60,6 +84,15 @@ trap 'rm -f "$LOCK_DIR/pid"; rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TER
 cd "$ENGINE_DIR" || exit 1
 PENDING_DATE="$($NODE_BIN --env-file=../.env --import tsx src/find-pending-slot.ts)"
 PREFLIGHT_STATUS=$?
+if [[ $PREFLIGHT_STATUS -eq 10 && ( "$PRIORITY_ACTIVE" == true || "$TODAY_PRIORITY" == true ) ]]; then
+    if [[ "$PRIORITY_ACTIVE" == true ]]; then
+        rm -f "$PRIORITY_DATE_FILE"
+        PRIORITY_ACTIVE=false
+    fi
+    export SLOT_NOT_BEFORE="$BASE_SLOT_NOT_BEFORE"
+    PENDING_DATE="$($NODE_BIN --env-file=../.env --import tsx src/find-pending-slot.ts)"
+    PREFLIGHT_STATUS=$?
+fi
 
 if [[ $PREFLIGHT_STATUS -eq 10 ]]; then
     print -r -- "[luxauracare-watchdog] wszystkie należne sloty są opublikowane"
@@ -69,6 +102,10 @@ if [[ $PREFLIGHT_STATUS -ne 0 || ! "$PENDING_DATE" =~ '^[0-9]{4}-[0-9]{2}-[0-9]{
     print -u2 -r -- "[luxauracare-watchdog] preflight nie zwrócił poprawnego slotu"
     notify_final_failure "Preflight nie zwrócił poprawnego slotu (kod $PREFLIGHT_STATUS)."
     exit 1
+fi
+if [[ "$TODAY_PRIORITY" == true && "$PENDING_DATE" == "$TODAY_DATE" ]]; then
+    print -r -- "$TODAY_DATE" > "$PRIORITY_DATE_FILE"
+    PRIORITY_ACTIVE=true
 fi
 
 # Maksymalnie jedna pełna próba danego slotu na dzień kalendarzowy. Dzięki temu
@@ -163,4 +200,15 @@ fi
 
 rm -f "${FAILURE_MARKER_PREFIX}.${PENDING_DATE}"
 rm -f "$ATTEMPT_MARKER"
+if [[ "$PRIORITY_ACTIVE" == true ]]; then
+    rm -f "$PRIORITY_DATE_FILE"
+fi
+RUN_STATUS_TEMP="$ENGINE_DIR/out/run-status.json.$$"
+if /usr/bin/jq --arg publishedAt "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" '.status = "published" | .publishedAt = $publishedAt' \
+    "$ENGINE_DIR/out/run-status.json" > "$RUN_STATUS_TEMP"; then
+    mv -f "$RUN_STATUS_TEMP" "$ENGINE_DIR/out/run-status.json"
+else
+    rm -f "$RUN_STATUS_TEMP"
+    print -u2 -r -- "[luxauracare-watchdog] nie udało się zapisać końcowego stanu manifestu"
+fi
 print -r -- "[luxauracare-watchdog] slot $PENDING_DATE opublikowany i potwierdzony"
