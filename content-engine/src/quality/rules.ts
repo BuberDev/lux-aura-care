@@ -276,7 +276,10 @@ const checkUniqueness: Rule = (article, context) => {
     const usedUrls = new Set(context.usedSourceUrls.map(canonicalizeUrl));
     const links = extractLinks(article.contentMarkdown).filter((l) => l.url.startsWith('https://'));
     for (const link of links) {
-        if (usedUrls.has(canonicalizeUrl(link.url))) findings.push({ severity: 'error', code: 'source_already_used', message: `Źródło już użyte wcześniej: ${link.url}` });
+        // Źródło pierwotne może rzetelnie wspierać różne, aktualne artykuły.
+        // Sygnalizuj ponowne użycie, ale nie wymuszaj przepisania tekstu przez LLM:
+        // zastąpienie zweryfikowanego źródła mogłoby osłabić podstawę faktów.
+        if (usedUrls.has(canonicalizeUrl(link.url))) findings.push({ severity: 'warn', code: 'source_already_used', message: `Źródło już użyte wcześniej: ${link.url}` });
     }
 
     return findings;
